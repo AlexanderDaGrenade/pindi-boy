@@ -17,7 +17,7 @@ export function MainMenu() {
     <div className="screen menu">
       <div className="menu-art" />
       <h1 className="brand">PINDI BOY RIDER</h1>
-      <p className="menu-sub">Dodge the chaos. Honk responsibly.</p>
+      <p className="menu-sub">First-person handlebar view. Honk responsibly.</p>
       <div className="menu-stats">
         <span>Best {bestScore}</span>
         <span>Rs. {totalCoins}</span>

@@ -1,6 +1,6 @@
 # PINDI BOY RIDER
 
-Pakistani-traffic motorcycle dodging game — top-down endless scroller with horn chaos, police nakas, and truck-art vibes.
+Pakistani-traffic motorcycle dodging game — **first-person sitting view** over the handlebars, with horn chaos, police nakas, and truck-art vibes.
 
 **Stack:** React 18 + Vite + TypeScript shell · Phaser 3 game · Zustand state · Capacitor (Android/iOS) · vite-plugin-pwa
 

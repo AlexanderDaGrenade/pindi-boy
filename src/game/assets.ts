@@ -24,6 +24,13 @@ export const ASSET_MANIFEST: AssetEntry[] = [
     license: 'CC0',
   },
   {
+    key: 'cockpit',
+    path: 'assets/sprites/cockpit_handlebars.png',
+    type: 'image',
+    credit: 'Original FPS cockpit / handlebars (or Blender render)',
+    license: 'Original',
+  },
+  {
     key: 'car_mehran',
     path: 'assets/sprites/car_mehran.png',
     type: 'image',

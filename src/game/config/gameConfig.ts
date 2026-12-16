@@ -7,16 +7,6 @@ import { GameScene } from '../scenes/GameScene'
 export const GAME_WIDTH = 360
 export const GAME_HEIGHT = 640
 
-export const ROAD = {
-  /** Lane centers in world X (4 lanes) */
-  lanes: [72, 144, 216, 288] as const,
-  laneWidth: 72,
-  leftEdge: 36,
-  rightEdge: 324,
-  asphaltLeft: 36,
-  asphaltRight: 324,
-}
-
 export function createGameConfig(
   parent: HTMLElement,
 ): Phaser.Types.Core.GameConfig {
@@ -25,7 +15,7 @@ export function createGameConfig(
     parent,
     width: GAME_WIDTH,
     height: GAME_HEIGHT,
-    backgroundColor: '#1a2a1a',
+    backgroundColor: '#87ceeb',
     scale: {
       mode: Phaser.Scale.FIT,
       autoCenter: Phaser.Scale.CENTER_BOTH,

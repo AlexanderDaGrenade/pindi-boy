@@ -2,7 +2,7 @@ import Phaser from 'phaser'
 import { EventBus } from '../../EventBus'
 import { useGameStore } from '../../store/gameStore'
 import { DIFFICULTY } from '../config/difficulty'
-import { GAME_WIDTH, GAME_HEIGHT, ROAD } from '../config/gameConfig'
+import { GAME_WIDTH, GAME_HEIGHT } from '../config/gameConfig'
 import { BIKES } from '../data/bikes'
 import {
   localize,
@@ -36,40 +36,47 @@ import {
 import { hornSystem } from '../systems/HornSystem'
 import { hapticHeavy, hapticLight, hapticMedium, hapticNotify } from '../systems/Haptics'
 import { tex } from '../systems/PlaceholderArt'
+import { FpsRoad } from '../systems/FpsRoad'
+import { FPS, project, laneWorldX } from '../systems/FpsProjection'
 
 type Controls = { left: boolean; right: boolean; brake: boolean; horn: boolean }
 
-type NpcSprite = Phaser.Physics.Arcade.Sprite & {
-  npcType?: NpcType
+type WorldSprite = Phaser.GameObjects.Sprite & {
+  worldX: number
+  worldZ: number
   lane?: number
   targetX?: number
   relSpeed?: number
+  npcType?: NpcType
+  hazardType?: HazardType
+  pupType?: PowerUpType
   reacting?: boolean
   doorOpen?: boolean
   stopped?: boolean
   stopTimer?: number
   bubble?: Phaser.GameObjects.Text
   artLabel?: Phaser.GameObjects.Text
+  baseW?: number
 }
 
-type HazSprite = Phaser.Physics.Arcade.Sprite & { hazardType?: HazardType }
-type PupSprite = Phaser.Physics.Arcade.Sprite & { pupType?: PowerUpType }
-
+/**
+ * First-person sitting view — you look over the handlebars down a
+ * perspective road. Traffic is billboarded by distance (world Z).
+ */
 export class GameScene extends Phaser.Scene {
-  private player!: Phaser.Physics.Arcade.Sprite
-  private brakeLight!: Phaser.GameObjects.Rectangle
-  private npcs!: Phaser.Physics.Arcade.Group
-  private hazards!: Phaser.Physics.Arcade.Group
-  private powerups!: Phaser.Physics.Arcade.Group
-  private roadside!: Phaser.GameObjects.Group
-  private stripes: Phaser.GameObjects.Rectangle[] = []
-  private police: Phaser.Physics.Arcade.Sprite | null = null
-  private nakaGroup: Phaser.GameObjects.Container | null = null
-  private headlight!: Phaser.GameObjects.Ellipse
+  private road!: FpsRoad
+  private cockpit!: Phaser.GameObjects.Image
+  private brakeGlow!: Phaser.GameObjects.Image
+  private entities: WorldSprite[] = []
+  private police: WorldSprite | null = null
+  private naka: WorldSprite | null = null
   private darkOverlay!: Phaser.GameObjects.Rectangle
   private splashOverlay!: Phaser.GameObjects.Rectangle
   private warningArrow!: Phaser.GameObjects.Text
+  private mirrorFlashL!: Phaser.GameObjects.Rectangle
+  private mirrorFlashR!: Phaser.GameObjects.Rectangle
 
+  private playerX = 0
   private scrollSpeed = DIFFICULTY.baseSpeed
   private targetSpeed = DIFFICULTY.baseSpeed
   private distance = 0
@@ -127,27 +134,20 @@ export class GameScene extends Phaser.Scene {
 
   create() {
     this.resetState()
-    this.drawRoad()
-    this.createPlayer()
-    this.npcs = this.physics.add.group()
-    this.hazards = this.physics.add.group()
-    this.powerups = this.physics.add.group()
-    this.roadside = this.add.group()
+    this.cameras.main.setBackgroundColor('#87ceeb')
+    this.road = new FpsRoad(this)
 
     this.darkOverlay = this.add
       .rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0)
-      .setDepth(50)
+      .setDepth(40)
       .setScrollFactor(0)
-    this.headlight = this.add
-      .ellipse(0, 0, 120, 160, 0xfff3b0, 0)
-      .setDepth(51)
-      .setBlendMode(Phaser.BlendModes.ADD)
     this.splashOverlay = this.add
       .rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x4cc9f0, 0)
-      .setDepth(52)
+      .setDepth(41)
       .setScrollFactor(0)
+
     this.warningArrow = this.add
-      .text(GAME_WIDTH / 2, 80, '⚠ ▼ WRONG WAY', {
+      .text(GAME_WIDTH / 2, 120, '⚠ WRONG WAY AHEAD', {
         fontFamily: 'Baloo 2, system-ui',
         fontSize: '18px',
         color: '#ff006e',
@@ -155,18 +155,36 @@ export class GameScene extends Phaser.Scene {
         strokeThickness: 4,
       })
       .setOrigin(0.5)
-      .setDepth(60)
+      .setDepth(45)
       .setAlpha(0)
 
+    // Cockpit sits in front of the world (swap in cockpit_handlebars.png via manifest)
+    this.cockpit = this.add
+      .image(GAME_WIDTH / 2, GAME_HEIGHT - 90, tex(this, 'cockpit', 'ph_cockpit'))
+      .setDepth(50)
+      .setOrigin(0.5, 0.5)
+    const bike = BIKES[useGameStore.getState().selectedBike]
+    this.cockpit.setTint(bike.color)
+
+    this.brakeGlow = this.add
+      .image(270, GAME_HEIGHT - 148, 'ph_brake_glow')
+      .setDepth(51)
+      .setAlpha(0)
+
+    this.mirrorFlashL = this.add
+      .rectangle(38, GAME_HEIGHT - 155, 36, 28, 0xff0000, 0)
+      .setDepth(52)
+    this.mirrorFlashR = this.add
+      .rectangle(322, GAME_HEIGHT - 155, 36, 28, 0x0066ff, 0)
+      .setDepth(52)
+
     this.setupInput()
-    this.setupCollisions()
     this.bindEvents()
 
     this.nextNakaAt =
       this.time.now +
       Phaser.Math.Between(DIFFICULTY.nakaIntervalMin, DIFFICULTY.nakaIntervalMax)
 
-    // Schedule ambient events
     this.time.addEvent({
       delay: DIFFICULTY.eidModeIntervalMs,
       loop: true,
@@ -178,6 +196,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private resetState() {
+    this.playerX = 0
     this.scrollSpeed = DIFFICULTY.baseSpeed
     this.targetSpeed = DIFFICULTY.baseSpeed
     this.distance = 0
@@ -204,48 +223,10 @@ export class GameScene extends Phaser.Scene {
     this.gameOver = false
     this.paused = false
     this.hornLatched = false
+    this.entities = []
     this.police = null
-    this.nakaGroup = null
+    this.naka = null
     useGameStore.getState().resetRun()
-  }
-
-  private drawRoad() {
-    // Asphalt
-    this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, 288, GAME_HEIGHT, 0x2b2d42).setDepth(0)
-    // Shoulders
-    this.add.rectangle(18, GAME_HEIGHT / 2, 36, GAME_HEIGHT, 0x588157).setDepth(0)
-    this.add.rectangle(342, GAME_HEIGHT / 2, 36, GAME_HEIGHT, 0x588157).setDepth(0)
-    // Edge lines
-    this.add.rectangle(40, GAME_HEIGHT / 2, 4, GAME_HEIGHT, 0xffffff).setDepth(1)
-    this.add.rectangle(320, GAME_HEIGHT / 2, 4, GAME_HEIGHT, 0xffffff).setDepth(1)
-
-    this.stripes = []
-    for (let i = 0; i < 14; i++) {
-      for (const lx of [108, 180, 252]) {
-        const s = this.add.rectangle(lx, i * 50, 6, 22, 0xf4e285).setDepth(1)
-        this.stripes.push(s)
-      }
-    }
-  }
-
-  private createPlayer() {
-    const bike = BIKES[useGameStore.getState().selectedBike]
-    const key = tex(this, 'bike_player', 'ph_bike')
-    this.player = this.physics.add.sprite(ROAD.lanes[1]!, GAME_HEIGHT - 100, key)
-    this.player.setDepth(20)
-    this.player.setCollideWorldBounds(true)
-    this.player.setTint(bike.color)
-    const hw = 12 * bike.hitboxScale
-    const hh = 20
-    this.player.body!.setSize(hw * 2, hh * 2)
-    this.player.body!.setOffset(
-      (this.player.width - hw * 2) / 2,
-      (this.player.height - hh * 2) / 2,
-    )
-
-    this.brakeLight = this.add
-      .rectangle(this.player.x, this.player.y + 22, 10, 4, 0xff2222, 0)
-      .setDepth(21)
   }
 
   private setupInput() {
@@ -272,37 +253,21 @@ export class GameScene extends Phaser.Scene {
   }
 
   private bindEvents() {
-    // Unlock audio on first pointer
     this.input.once('pointerdown', () => hornSystem.unlock())
-
     this.game.events.on('blur', () => this.setPaused(true))
     this.game.events.on('hidden', () => this.setPaused(true))
-  }
-
-  private setupCollisions() {
-    this.physics.add.overlap(this.player, this.npcs, (_p, n) => {
-      this.onNpcHit(n as NpcSprite)
-    })
-    this.physics.add.overlap(this.player, this.hazards, (_p, h) => {
-      this.onHazardHit(h as HazSprite)
-    })
-    this.physics.add.overlap(this.player, this.powerups, (_p, p) => {
-      this.onPowerUp(p as PupSprite)
-    })
   }
 
   setPaused(v: boolean) {
     if (this.gameOver) return
     this.paused = v
     if (v) {
-      this.physics.pause()
       this.scene.pause()
       if (useGameStore.getState().screen === 'playing') {
         useGameStore.getState().setScreen('paused')
       }
     } else {
       this.scene.resume()
-      this.physics.resume()
     }
   }
 
@@ -313,23 +278,22 @@ export class GameScene extends Phaser.Scene {
 
     this.readControls()
     this.updateSpeed(dt)
-    this.scrollWorld(dt)
     this.steerPlayer(dt)
-    this.updateNpcs(dt)
+    this.road.advance((this.scrollSpeed * dt) / 8)
+    this.road.draw(this.playerX)
     this.spawnLogic(dt)
+    this.updateEntities(dt)
     this.updatePolice(dt)
-    this.updateEvents(dt)
-    this.checkNearMisses()
-    this.updateFuel(dt)
-    this.maybeStall(dt)
+    this.updateEvents()
+    this.updateCockpit()
 
     this.distance += this.scrollSpeed * dt * 0.05
     this.score = Math.floor(this.distance) + this.runCoins * 5
+    this.updateFuel(dt)
+    this.maybeStall(dt)
     this.emitHud()
 
-    if (this.fuel <= 0) {
-      this.endGame('Petrol khatam!')
-    }
+    if (this.fuel <= 0) this.endGame('Petrol khatam!')
   }
 
   private readControls() {
@@ -341,7 +305,6 @@ export class GameScene extends Phaser.Scene {
     const hornDown = touch.horn || !!(k && k.h.isDown)
     if (hornDown && !this.hornLatched) {
       this.hornLatched = true
-      // Touch path already emits horn-press; keyboard needs this
       if (!touch.horn) this.doHorn()
     }
     if (!hornDown) this.hornLatched = false
@@ -357,25 +320,17 @@ export class GameScene extends Phaser.Scene {
       )
     base *= bike.speedMul
 
-    if (this.time.now < this.turboUntil) {
-      base *= 1.55
-    } else if (this.turboUntil > 0 && this.time.now < this.turboUntil + 1500) {
-      // "gum" — speed drops after turbo
-      base *= 0.7
-    }
-
+    if (this.time.now < this.turboUntil) base *= 1.55
+    else if (this.turboUntil > 0 && this.time.now < this.turboUntil + 1500) base *= 0.7
     if (this.time.now < this.milkSlowUntil) base *= 0.55
     if (this.time.now < this.stallUntil) base *= 0.1
 
     this.targetSpeed = base
-
     if (this.controls.brake) {
-      const brakeMul = bike.brakeMul
-      this.targetSpeed *= DIFFICULTY.brakeFactor / Math.max(0.5, brakeMul)
-      this.brakeLight.setAlpha(1)
-      if (Math.random() < 0.08) hornSystem.playScreech(useGameStore.getState().settings.soundVolume)
-    } else {
-      this.brakeLight.setAlpha(0)
+      this.targetSpeed *= DIFFICULTY.brakeFactor / Math.max(0.5, bike.brakeMul)
+      if (Math.random() < 0.08) {
+        hornSystem.playScreech(useGameStore.getState().settings.soundVolume)
+      }
     }
 
     this.scrollSpeed = Phaser.Math.Linear(
@@ -385,63 +340,48 @@ export class GameScene extends Phaser.Scene {
     )
   }
 
-  private scrollWorld(dt: number) {
-    const dy = this.scrollSpeed * dt
-    for (const s of this.stripes) {
-      s.y += dy
-      if (s.y > GAME_HEIGHT + 20) s.y -= 50 * 14
-    }
-    this.roadside.getChildren().forEach((c) => {
-      const o = c as Phaser.GameObjects.Image
-      o.y += dy
-      if (o.y > GAME_HEIGHT + 40) o.destroy()
-    })
+  private steerPlayer(dt: number) {
+    let vx = 0
+    if (this.controls.left) vx -= 1.6
+    if (this.controls.right) vx += 1.6
+    this.playerX = Phaser.Math.Clamp(
+      this.playerX + vx * dt,
+      -FPS.playerXLimit,
+      FPS.playerXLimit,
+    )
   }
 
-  private steerPlayer(_dt: number) {
-    const bike = BIKES[useGameStore.getState().selectedBike]
-    let vx = 0
-    if (this.controls.left) vx -= 220
-    if (this.controls.right) vx += 220
+  private updateCockpit() {
+    const lean = this.playerX * -12
+    const targetAngle = lean + (this.controls.left ? -4 : 0) + (this.controls.right ? 4 : 0)
+    this.cockpit.angle = Phaser.Math.Linear(this.cockpit.angle, targetAngle, 0.15)
+    this.cockpit.x = GAME_WIDTH / 2 + this.playerX * -8
 
-    // Tilt layout uses device orientation if available
-    if (useGameStore.getState().settings.controlLayout === 'tilt') {
-      // React can push left/right via controls; keep as-is
-    }
+    this.brakeGlow.setAlpha(this.controls.brake ? 1 : 0)
+    this.brakeGlow.x = this.cockpit.x + 90
+    this.brakeGlow.angle = this.cockpit.angle
 
-    const body = this.player.body as Phaser.Physics.Arcade.Body
-    body.setVelocityX(vx)
-
-    // Lean / tilt
-    const targetAngle = Phaser.Math.Clamp(vx / 12, -18, 18)
-    this.player.angle = Phaser.Math.Linear(this.player.angle, targetAngle, 0.2)
-    this.brakeLight.setPosition(this.player.x, this.player.y + 22)
-    this.brakeLight.angle = this.player.angle
-
-    // Magnet coins
-    if (bike.magnetRadius > 0) {
-      this.powerups.getChildren().forEach((c) => {
-        const p = c as PupSprite
-        if (!p.active || p.pupType !== 'coin') return
-        const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, p.x, p.y)
-        if (d < bike.magnetRadius) {
-          this.physics.moveToObject(p, this.player, 200)
-        }
-      })
-    }
-
-    // Flash when invulnerable
-    if (this.time.now < this.invulnUntil) {
-      this.player.setAlpha(Math.sin(this.time.now / 50) > 0 ? 1 : 0.35)
-    } else {
-      this.player.setAlpha(1)
-    }
-
-    // Turbo glow
     if (this.time.now < this.turboUntil) {
-      this.player.setTint(0xffd700)
+      this.cockpit.setTint(0xffd700)
     } else {
-      this.player.setTint(bike.color)
+      this.cockpit.setTint(BIKES[useGameStore.getState().selectedBike].color)
+    }
+
+    // Invuln flash on cockpit
+    if (this.time.now < this.invulnUntil) {
+      this.cockpit.setAlpha(Math.sin(this.time.now / 50) > 0 ? 1 : 0.45)
+    } else {
+      this.cockpit.setAlpha(1)
+    }
+
+    // Chase mirror lights
+    if (this.chasing) {
+      const on = Math.floor(this.time.now / 120) % 2 === 0
+      this.mirrorFlashL.setAlpha(on ? 0.7 : 0)
+      this.mirrorFlashR.setAlpha(on ? 0 : 0.7)
+    } else {
+      this.mirrorFlashL.setAlpha(0)
+      this.mirrorFlashR.setAlpha(0)
     }
   }
 
@@ -478,15 +418,12 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // Roadside props occasionally
-    if (Math.random() < 0.02) this.spawnRoadside()
+    if (Math.random() < 0.015) this.spawnRoadside()
 
-    // Naka
     if (!this.nakaActive && !this.chasing && this.time.now >= this.nextNakaAt) {
       this.spawnNaka()
     }
 
-    // Load shedding
     if (
       this.loadShedUntil < this.time.now &&
       Math.random() < (DIFFICULTY.loadSheddingChancePerMin / 60) * dt
@@ -505,51 +442,75 @@ export class GameScene extends Phaser.Scene {
     return pick(bag)
   }
 
+  private makeWorldSprite(key: string, worldX: number, worldZ: number): WorldSprite {
+    const s = this.add.sprite(0, 0, key) as WorldSprite
+    s.worldX = worldX
+    s.worldZ = worldZ
+    s.setDepth(10)
+    s.baseW = s.width
+    this.entities.push(s)
+    this.applyProjection(s)
+    return s
+  }
+
+  private applyProjection(s: WorldSprite) {
+    const p = project(s.worldX, s.worldZ, this.playerX)
+    s.setPosition(p.x, p.y)
+    s.setScale(p.scale)
+    s.setVisible(p.onScreen && s.worldZ > 0.5)
+    // Closer = higher depth (draw in front)
+    s.setDepth(10 + Math.floor((FPS.maxZ - s.worldZ) / 2))
+    if (s.bubble) {
+      s.bubble.setPosition(p.x, p.y - 40 * p.scale)
+      s.bubble.setScale(Math.min(1.2, p.scale * 1.5))
+      s.bubble.setDepth(s.depth + 1)
+    }
+    if (s.artLabel) {
+      s.artLabel.setPosition(p.x, p.y + 20 * p.scale)
+      s.artLabel.setScale(Math.min(1, p.scale))
+      s.artLabel.setDepth(s.depth + 1)
+    }
+  }
+
   private spawnNpc() {
     const type = this.pickNpcType()
     const meta = NPC_META[type]
     const lane = Phaser.Math.Between(0, 3)
     const key = tex(this, meta.texture, meta.placeholder)
 
-    // Wrong-way warning
     if (type === 'wrongway') {
       this.warningArrow.setAlpha(1)
       this.cameras.main.shake(200, 0.008)
-      this.time.delayedCall(800, () => this.warningArrow.setAlpha(0))
+      this.time.delayedCall(900, () => this.warningArrow.setAlpha(0))
     }
 
-    const y = type === 'wrongway' ? -40 : -60
-    const npc = this.npcs.create(ROAD.lanes[lane]!, y, key) as NpcSprite
+    const npc = this.makeWorldSprite(key, laneWorldX(lane), FPS.maxZ * 0.95)
     npc.npcType = type
     npc.lane = lane
-    npc.targetX = ROAD.lanes[lane]!
+    npc.targetX = laneWorldX(lane)
     npc.relSpeed = meta.speedMul
     npc.reacting = false
-    npc.doorOpen = false
-    npc.stopped = false
-    npc.setDepth(15)
-    if (meta.tint) npc.setTint(meta.tint)
-    // Recolor variety for cars
+
     if (type === 'mehran' || type === 'wagon') {
       const tints = [0xffffff, 0xffcccc, 0xccffcc, 0xccccff, 0xffeecc, 0x222222]
       npc.setTint(pick(tints))
     }
-    npc.body!.setSize(meta.width * 0.75, meta.height * 0.75)
-    npc.body!.setOffset((npc.width - meta.width * 0.75) / 2, (npc.height - meta.height * 0.75) / 2)
-
     if (type === 'truck') {
       npc.artLabel = this.add
-        .text(npc.x, npc.y + 20, localize(pick(TRUCK_ART), useGameStore.getState().settings.language), {
-          fontFamily: 'Baloo 2, system-ui',
-          fontSize: '9px',
-          color: '#ffbe0b',
-          stroke: '#000',
-          strokeThickness: 2,
-        })
+        .text(
+          0,
+          0,
+          localize(pick(TRUCK_ART), useGameStore.getState().settings.language),
+          {
+            fontFamily: 'Baloo 2, system-ui',
+            fontSize: '10px',
+            color: '#ffbe0b',
+            stroke: '#000',
+            strokeThickness: 2,
+          },
+        )
         .setOrigin(0.5)
-        .setDepth(16)
     }
-
     if (type === 'onewheel') {
       this.meme(localize(ONE_WHEEL, useGameStore.getState().settings.language))
     }
@@ -565,14 +526,10 @@ export class GameScene extends Phaser.Scene {
       puddle: 'ph_puddle',
     }
     const lane = type === 'speedbreaker' ? 1.5 : Phaser.Math.Between(0, 3)
-    const x =
-      type === 'speedbreaker'
-        ? GAME_WIDTH / 2
-        : ROAD.lanes[lane as number] ?? ROAD.lanes[1]!
-    const h = this.hazards.create(x, -30, map[type]) as HazSprite
+    const wx =
+      type === 'speedbreaker' ? 0 : laneWorldX(lane as number)
+    const h = this.makeWorldSprite(map[type], wx, FPS.maxZ * 0.9)
     h.hazardType = type
-    h.setDepth(5)
-    h.body!.setSize(h.width * 0.8, h.height * 0.7)
   }
 
   private spawnPowerUp(type: PowerUpType) {
@@ -584,142 +541,155 @@ export class GameScene extends Phaser.Scene {
     }
     const m = map[type]
     const lane = Phaser.Math.Between(0, 3)
-    const p = this.powerups.create(
-      ROAD.lanes[lane]!,
-      -30,
+    const p = this.makeWorldSprite(
       tex(this, m.real, m.ph),
-    ) as PupSprite
+      laneWorldX(lane),
+      FPS.maxZ * 0.85,
+    )
     p.pupType = type
-    p.setDepth(10)
-    p.body!.setSize(p.width * 0.8, p.height * 0.8)
   }
 
   private spawnRoadside() {
     const left = Math.random() < 0.5
     const props = ['ph_dhaba', 'ph_thela', 'ph_billboard', 'ph_pole']
     const key = pick(props)
-    const x = left ? 16 : 344
-    const img = this.add.image(x, -40, key).setDepth(2)
-    this.roadside.add(img)
+    const wx = left ? -1.6 : 1.6
+    this.makeWorldSprite(key, wx, FPS.maxZ * 0.9)
   }
 
-  private updateNpcs(dt: number) {
-    const dyBase = this.scrollSpeed * dt
-    this.npcs.getChildren().forEach((c) => {
-      const npc = c as NpcSprite
-      if (!npc.active) return
+  private updateEntities(dt: number) {
+    const approach = (this.scrollSpeed / 40) * dt
+    const still: WorldSprite[] = []
 
-      let rel = (npc.relSpeed ?? 0.5) * this.scrollSpeed
-      if (npc.npcType === 'wrongway') {
-        // Comes toward player
-        npc.y += dyBase + rel * dt * 1.2
-      } else if (npc.stopped) {
-        npc.y += dyBase
-        npc.stopTimer = (npc.stopTimer ?? 0) - dt
-        if ((npc.stopTimer ?? 0) <= 0) npc.stopped = false
-      } else {
-        // Relative: slower NPCs appear to move down faster
-        npc.y += dyBase - rel * dt * 0.35
+    for (const s of this.entities) {
+      if (!s.active) continue
+
+      // Relative approach: slower NPCs linger, wrong-way rushes in
+      let zVel = approach
+      if (s.npcType) {
+        const rel = s.relSpeed ?? 0.5
+        if (s.npcType === 'wrongway') zVel = approach * (1.4 + rel)
+        else if (s.stopped) zVel = approach * 1.1
+        else zVel = approach * (1.15 - rel * 0.5)
       }
+      if (s.hazardType || s.pupType) zVel = approach
+
+      s.worldZ -= zVel
 
       // Behaviors
-      this.npcBehavior(npc, dt)
+      if (s.npcType) this.npcBehavior(s, dt)
 
-      if (npc.artLabel) {
-        npc.artLabel.setPosition(npc.x, npc.y + 24)
-      }
-      if (npc.bubble) {
-        npc.bubble.setPosition(npc.x, npc.y - 30)
+      if (s.targetX != null) {
+        s.worldX = Phaser.Math.Linear(s.worldX, s.targetX, 0.04)
       }
 
-      // Truck pressure horn when behind player
+      this.applyProjection(s)
+
+      // Collisions / pickups when close
+      if (s.worldZ < FPS.hitZ && s.worldZ > 0) {
+        const lat = Math.abs(s.worldX - this.playerX)
+        if (s.npcType && lat < FPS.hitLat) {
+          this.onNpcHit(s)
+          this.destroyEntity(s)
+          continue
+        }
+        if (s.hazardType && lat < FPS.hitLat * 1.2) {
+          this.onHazardHit(s)
+          this.destroyEntity(s)
+          continue
+        }
+        if (s.pupType && lat < FPS.hitLat * 1.3) {
+          this.onPowerUp(s)
+          this.destroyEntity(s)
+          continue
+        }
+      }
+
+      // Near miss
+      if (s.npcType && s.worldZ < 22 && s.worldZ > FPS.hitZ) {
+        const lat = Math.abs(s.worldX - this.playerX)
+        if (lat > FPS.hitLat && lat < FPS.nearMissLat) {
+          const last = this.nearMissCd.get(s) ?? 0
+          if (this.time.now - last > 1500) {
+            this.nearMissCd.set(s, this.time.now)
+            this.score += DIFFICULTY.nearMissBonus
+            const lang = useGameStore.getState().settings.language
+            let line = localize(pick(NEAR_MISS), lang)
+            if (Math.random() < 0.08) line = localize(pick(RARE_POPUPS), lang)
+            this.meme(line)
+          }
+        }
+      }
+
+      // Truck horn when close behind-ish (just ahead of you)
       if (
-        npc.npcType === 'truck' &&
-        npc.y > this.player.y + 40 &&
-        npc.y < this.player.y + 120 &&
-        Math.abs(npc.x - this.player.x) < 60 &&
+        s.npcType === 'truck' &&
+        s.worldZ < 35 &&
+        s.worldZ > 12 &&
+        Math.abs(s.worldX - this.playerX) < 0.5 &&
         Math.random() < 0.01
       ) {
         hornSystem.play('truck', useGameStore.getState().settings.soundVolume)
       }
 
-      if (npc.y > GAME_HEIGHT + 80 || npc.y < -120) {
-        npc.bubble?.destroy()
-        npc.artLabel?.destroy()
-        npc.destroy()
+      if (s.worldZ <= 0.4) {
+        this.destroyEntity(s)
+        continue
       }
-    })
+      still.push(s)
+    }
+    this.entities = still
 
-    this.hazards.getChildren().forEach((c) => {
-      const h = c as HazSprite
-      h.y += dyBase
-      if (h.y > GAME_HEIGHT + 40) h.destroy()
-    })
-
-    this.powerups.getChildren().forEach((c) => {
-      const p = c as PupSprite
-      p.y += dyBase
-      if (p.y > GAME_HEIGHT + 40) p.destroy()
-    })
-
-    if (this.nakaGroup) {
-      this.nakaGroup.y += dyBase
-      if (this.nakaGroup.y > GAME_HEIGHT + 100) {
-        this.nakaGroup.destroy()
-        this.nakaGroup = null
-        this.nakaActive = false
-      } else if (
-        !this.nakaWaiting &&
-        this.nakaGroup.y > this.player.y - 40 &&
-        this.nakaGroup.y < this.player.y + 40
-      ) {
+    // Naka
+    if (this.naka) {
+      this.naka.worldZ -= approach
+      this.applyProjection(this.naka)
+      if (this.naka.worldZ < FPS.hitZ + 4 && this.naka.worldZ > 2) {
         this.hitNaka()
+      } else if (this.naka.worldZ <= 0) {
+        this.naka.destroy()
+        this.naka = null
+        this.nakaActive = false
       }
     }
   }
 
-  private npcBehavior(npc: NpcSprite, dt: number) {
+  private destroyEntity(s: WorldSprite) {
+    s.bubble?.destroy()
+    s.artLabel?.destroy()
+    s.destroy()
+  }
+
+  private npcBehavior(npc: WorldSprite, dt: number) {
     const type = npc.npcType
     if (!type) return
 
-    // Drift between lanes — no discipline
-    if (!npc.reacting && Math.random() < 0.003) {
+    if (!npc.reacting && Math.random() < 0.004) {
       const nl = Phaser.Math.Clamp((npc.lane ?? 1) + (Math.random() < 0.5 ? -1 : 1), 0, 3)
       npc.lane = nl
-      npc.targetX = ROAD.lanes[nl]
+      npc.targetX = laneWorldX(nl)
     }
-
     if (type === 'rickshaw' && Math.random() < 0.004) {
       npc.stopped = true
       npc.stopTimer = 1.2 + Math.random()
     }
-    if (type === 'mehran' && Math.random() < 0.002 && !npc.doorOpen) {
-      npc.doorOpen = true
-      npc.setScale(1.15, 1)
-      this.time.delayedCall(1500, () => {
-        if (npc.active) {
-          npc.doorOpen = false
-          npc.setScale(1)
-        }
-      })
+    if (npc.stopped) {
+      npc.stopTimer = (npc.stopTimer ?? 0) - dt
+      if ((npc.stopTimer ?? 0) <= 0) npc.stopped = false
     }
     if (type === 'wagon' && Math.random() < 0.003) {
       const nl = Phaser.Math.Between(0, 3)
       npc.lane = nl
-      npc.targetX = ROAD.lanes[nl]
+      npc.targetX = laneWorldX(nl)
       npc.stopped = true
       npc.stopTimer = 1.5
     }
     if (type === 'onewheel') {
-      npc.x += Math.sin(this.time.now / 120 + npc.y) * 40 * dt
-      npc.angle = Math.sin(this.time.now / 100) * 25
+      npc.worldX += Math.sin(this.time.now / 120) * 0.4 * dt
+      npc.angle = Math.sin(this.time.now / 100) * 18
     }
     if (type === 'goat') {
-      npc.x += Math.sin(this.time.now / 400) * 30 * dt
-    }
-
-    if (npc.targetX != null) {
-      npc.x = Phaser.Math.Linear(npc.x, npc.targetX, 0.04)
+      npc.worldX += Math.sin(this.time.now / 400) * 0.3 * dt
     }
   }
 
@@ -733,49 +703,50 @@ export class GameScene extends Phaser.Scene {
     )
     void hapticLight()
 
+    // Slight handlebar shake
+    this.tweens.add({
+      targets: this.cockpit,
+      y: this.cockpit.y + 3,
+      yoyo: true,
+      duration: 50,
+    })
+
     if (hornAddict) {
       hornSystem.playWhistle(store.settings.soundVolume)
       store.addAchievement('horn_addict')
       this.meme(localize(HORN_ADDICT, store.settings.language))
     }
 
-    // NPC reactions in range
-    this.npcs.getChildren().forEach((c) => {
-      const npc = c as NpcSprite
-      if (!npc.active || !npc.npcType) return
-      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, npc.x, npc.y)
-      if (d > 140) return
+    for (const npc of this.entities) {
+      if (!npc.npcType || npc.worldZ > 50 || npc.worldZ < 5) continue
+      if (Math.abs(npc.worldX - this.playerX) > 0.9) continue
       const meta = NPC_META[npc.npcType]
-      if (meta.ignoresHorn) return
+      if (meta.ignoresHorn) continue
 
       let roll = Math.random()
-      if (meta.alwaysHonkBack) roll = 0.95 // trucks always honk back
+      if (meta.alwaysHonkBack) roll = 0.95
 
       if (roll < 0.6) {
-        // Move aside
-        const dir = npc.x < this.player.x ? -1 : 1
+        const dir = npc.worldX < this.playerX ? -1 : 1
         const nl = Phaser.Math.Clamp((npc.lane ?? 1) + dir, 0, 3)
         npc.lane = nl
-        npc.targetX = ROAD.lanes[nl]
+        npc.targetX = laneWorldX(nl)
         npc.reacting = true
         this.showBubble(npc, localize(pick(HORN_REACT_MOVE), store.settings.language))
         this.time.delayedCall(800, () => {
           npc.reacting = false
         })
-      } else if (roll < 0.9) {
-        // Ignore
-      } else {
-        // Honk back
+      } else if (roll >= 0.9) {
         hornSystem.play(
           npc.npcType === 'truck' ? 'truck' : 'rickshaw',
           store.settings.soundVolume,
         )
         this.showBubble(npc, localize(pick(HORN_REACT_BACK), store.settings.language))
       }
-    })
+    }
   }
 
-  private showBubble(npc: NpcSprite, text: string) {
+  private showBubble(npc: WorldSprite, text: string) {
     npc.bubble?.destroy()
     npc.bubble = this.add
       .text(npc.x, npc.y - 30, text, {
@@ -793,51 +764,46 @@ export class GameScene extends Phaser.Scene {
     })
   }
 
-  private onNpcHit(npc: NpcSprite) {
+  private onNpcHit(npc: WorldSprite) {
     if (this.time.now < this.invulnUntil || this.gameOver) return
     if (npc.npcType === 'doodh') {
       this.milkSlowUntil = this.time.now + 2500
       this.splashOverlay.setAlpha(0.45)
-      this.tweens.add({
-        targets: this.splashOverlay,
-        alpha: 0,
-        duration: 800,
-      })
-      // Still costs a dent
+      this.tweens.add({ targets: this.splashOverlay, alpha: 0, duration: 800 })
     }
     this.takeDent()
   }
 
-  private onHazardHit(h: HazSprite) {
-    if (!h.active || this.gameOver) return
+  private onHazardHit(h: WorldSprite) {
+    if (this.gameOver) return
     const type = h.hazardType
     if (type === 'speedbreaker') {
-      this.player.y -= 8
-      this.cameras.main.shake(100, 0.01)
+      this.cameras.main.shake(100, 0.012)
       this.scrollSpeed *= 0.85
-      h.destroy()
+      this.tweens.add({
+        targets: this.cockpit,
+        y: this.cockpit.y - 12,
+        yoyo: true,
+        duration: 180,
+      })
     } else if (type === 'pothole') {
       this.tweens.add({
-        targets: this.player,
-        angle: this.player.angle + 15,
+        targets: this.cockpit,
+        angle: this.cockpit.angle + 10,
         yoyo: true,
-        duration: 120,
+        duration: 100,
         repeat: 2,
       })
-      h.destroy()
     } else if (type === 'gutter') {
       if (this.time.now >= this.invulnUntil) this.takeDent()
-      h.destroy()
     } else if (type === 'puddle') {
       this.splashOverlay.setFillStyle(0x4cc9f0, 0.35)
       this.splashOverlay.setAlpha(0.35)
       this.tweens.add({ targets: this.splashOverlay, alpha: 0, duration: 600 })
-      h.destroy()
     }
   }
 
-  private onPowerUp(p: PupSprite) {
-    if (!p.active) return
+  private onPowerUp(p: WorldSprite) {
     const lang = useGameStore.getState().settings.language
     switch (p.pupType) {
       case 'coin':
@@ -847,9 +813,7 @@ export class GameScene extends Phaser.Scene {
       case 'poyon':
         this.turboUntil = this.time.now + 5000
         this.meme(localize(POYON_OIL, lang))
-        this.time.delayedCall(5000, () => {
-          this.meme(localize(POYON_GUM, lang))
-        })
+        this.time.delayedCall(5000, () => this.meme(localize(POYON_GUM, lang)))
         void hapticMedium()
         break
       case 'fuel':
@@ -863,7 +827,6 @@ export class GameScene extends Phaser.Scene {
         this.hasHelmet = true
         break
     }
-    p.destroy()
   }
 
   private takeDent() {
@@ -872,29 +835,7 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.shake(250, 0.02)
     hornSystem.playCrash(useGameStore.getState().settings.soundVolume)
     void hapticHeavy()
-    if (this.dents <= 0) {
-      this.endGame('Crash!')
-    }
-  }
-
-  private checkNearMisses() {
-    this.npcs.getChildren().forEach((c) => {
-      const npc = c as NpcSprite
-      if (!npc.active) return
-      const dx = Math.abs(npc.x - this.player.x)
-      const dy = Math.abs(npc.y - this.player.y)
-      if (dy < 40 && dx > 18 && dx < DIFFICULTY.nearMissPx) {
-        const last = this.nearMissCd.get(npc) ?? 0
-        if (this.time.now - last > 1500) {
-          this.nearMissCd.set(npc, this.time.now)
-          this.score += DIFFICULTY.nearMissBonus
-          const lang = useGameStore.getState().settings.language
-          let line = localize(pick(NEAR_MISS), lang)
-          if (Math.random() < 0.08) line = localize(pick(RARE_POPUPS), lang)
-          this.meme(line)
-        }
-      }
-    })
+    if (this.dents <= 0) this.endGame('Crash!')
   }
 
   private updateFuel(dt: number) {
@@ -915,41 +856,28 @@ export class GameScene extends Phaser.Scene {
     this.nakaActive = true
     const lang = useGameStore.getState().settings.language
     this.meme(localize(NAKA_BANNER, lang), 2500)
-
-    const container = this.add.container(GAME_WIDTH / 2, -80)
-    const barrier = this.add.rectangle(0, 0, 260, 10, 0xffcc00)
-    const coneL = this.add.image(-100, 10, 'ph_cone')
-    const coneR = this.add.image(100, 10, 'ph_cone')
-    const sign = this.add
-      .text(0, -24, 'POLICE NAKA', {
-        fontFamily: 'Baloo 2, system-ui',
-        fontSize: '14px',
-        color: '#fff',
-        backgroundColor: '#c1121f',
-        padding: { x: 6, y: 2 },
-      })
-      .setOrigin(0.5)
-    container.add([barrier, coneL, coneR, sign])
-    container.setDepth(12)
-    this.nakaGroup = container
+    const barrier = this.makeWorldSprite('ph_cone', 0, FPS.maxZ * 0.98)
+    // Use as naka marker — remove from normal entity list handling
+    this.entities = this.entities.filter((e) => e !== barrier)
+    this.naka = barrier
+    this.naka.setTint(0xffcc00)
   }
 
   private hitNaka() {
+    if (!this.nakaActive) return
     if (this.hasHelmet) {
       const lang = useGameStore.getState().settings.language
       this.meme(localize(HELMET_PASS, lang))
       this.hasHelmet = false
-      this.nakaGroup?.destroy()
-      this.nakaGroup = null
+      this.naka?.destroy()
+      this.naka = null
       this.nakaActive = false
       this.scheduleNextNaka()
       return
     }
 
-    // Brake + slow = stop for choices; else chase
     if (this.controls.brake && this.scrollSpeed < DIFFICULTY.baseSpeed * 0.6) {
       this.nakaWaiting = true
-      this.physics.pause()
       useGameStore.getState().setScreen('naka')
       EventBus.emit('naka-choice')
     } else {
@@ -959,14 +887,12 @@ export class GameScene extends Phaser.Scene {
 
   private resolveNaka(choice: 'papers' | 'chai' | 'run') {
     this.nakaWaiting = false
-    this.physics.resume()
     useGameStore.getState().setScreen('playing')
-    this.nakaGroup?.destroy()
-    this.nakaGroup = null
+    this.naka?.destroy()
+    this.naka = null
     this.nakaActive = false
 
     if (choice === 'papers') {
-      // Lose 3s — freeze briefly
       this.paused = true
       this.time.delayedCall(3000, () => {
         this.paused = false
@@ -974,11 +900,8 @@ export class GameScene extends Phaser.Scene {
       })
       this.meme('Kaghaz check…')
     } else if (choice === 'chai') {
-      if (this.runCoins >= 20) {
-        this.runCoins -= 20
-      } else {
-        useGameStore.getState().spendCoins(20)
-      }
+      if (this.runCoins >= 20) this.runCoins -= 20
+      else useGameStore.getState().spendCoins(20)
       this.meme('Chai pani OK — jao!')
       this.scheduleNextNaka()
     } else {
@@ -987,14 +910,15 @@ export class GameScene extends Phaser.Scene {
   }
 
   private startChase() {
-    this.nakaGroup?.destroy()
-    this.nakaGroup = null
+    this.naka?.destroy()
+    this.naka = null
     this.nakaActive = false
     this.chasing = true
     this.chaseUntil = this.time.now + DIFFICULTY.chaseEscapeMs
     const key = tex(this, 'police_bike', 'ph_police')
-    this.police = this.physics.add.sprite(this.player.x, GAME_HEIGHT + 40, key)
-    this.police.setDepth(18)
+    // Spawn just ahead and close the gap (feels like overtaking / catching up)
+    this.police = this.makeWorldSprite(key, this.playerX, 45)
+    this.entities = this.entities.filter((e) => e !== this.police)
     EventBus.emit('chase-start')
     hornSystem.playSiren(useGameStore.getState().settings.soundVolume, 1.5)
     void hapticNotify()
@@ -1003,18 +927,14 @@ export class GameScene extends Phaser.Scene {
   private updatePolice(dt: number) {
     if (!this.chasing || !this.police) return
 
-    const crowded = this.npcs.getChildren().filter((c) => {
-      const n = c as NpcSprite
-      return n.active && n.y > GAME_HEIGHT * 0.4
-    }).length
-
-    const closeRate = crowded > 4 ? 25 : 55
-    const targetY = this.player.y + 70
-    this.police.y = Phaser.Math.Linear(this.police.y, targetY, closeRate * dt * 0.01)
-    this.police.x = Phaser.Math.Linear(this.police.x, this.player.x, 0.04)
-
-    // Flashing lights
+    const crowded = this.entities.filter(
+      (e) => e.npcType && e.worldZ < 60 && e.worldZ > 10,
+    ).length
+    const closeRate = crowded > 4 ? 8 : 18
+    this.police.worldZ -= closeRate * dt
+    this.police.worldX = Phaser.Math.Linear(this.police.worldX, this.playerX, 0.05)
     this.police.setTint(Math.floor(this.time.now / 150) % 2 === 0 ? 0xff0000 : 0x0066ff)
+    this.applyProjection(this.police)
 
     if (Math.random() < 0.02) {
       hornSystem.playSiren(useGameStore.getState().settings.soundVolume * 0.5, 0.4)
@@ -1023,14 +943,11 @@ export class GameScene extends Phaser.Scene {
     const remaining = Math.max(0, (this.chaseUntil - this.time.now) / 1000)
     EventBus.emit('chase-timer', { remaining })
 
-    if (this.police.y - this.player.y < DIFFICULTY.policeCatchDistance) {
+    if (this.police.worldZ <= FPS.hitZ) {
       this.catchPlayer()
       return
     }
-
-    if (this.time.now >= this.chaseUntil) {
-      this.escapeChase()
-    }
+    if (this.time.now >= this.chaseUntil) this.escapeChase()
   }
 
   private catchPlayer() {
@@ -1071,24 +988,29 @@ export class GameScene extends Phaser.Scene {
   private startLoadShedding() {
     this.loadShedUntil = this.time.now + DIFFICULTY.loadSheddingDurationMs
     this.meme(localize(LOAD_SHEDDING, useGameStore.getState().settings.language))
-    this.darkOverlay.setAlpha(0.85)
-    this.headlight.setAlpha(0.35)
+    this.darkOverlay.setAlpha(0.82)
+    this.road.setLoadShedding(true)
+    // Headlight cone from cockpit
+    this.tweens.add({
+      targets: this.darkOverlay,
+      alpha: 0.7,
+      yoyo: true,
+      duration: 400,
+      repeat: 4,
+    })
   }
 
-  private updateEvents(_dt: number) {
-    if (this.time.now < this.loadShedUntil) {
-      this.headlight.setPosition(this.player.x, this.player.y - 40)
-    } else {
+  private updateEvents() {
+    if (this.time.now >= this.loadShedUntil) {
       this.darkOverlay.setAlpha(0)
-      this.headlight.setAlpha(0)
+      this.road.setLoadShedding(false)
     }
   }
 
   private meme(text: string, duration = 1600) {
     EventBus.emit('meme-popup', { text, duration })
-    // Also show in-canvas for clarity
     const t = this.add
-      .text(GAME_WIDTH / 2, 140, text, {
+      .text(GAME_WIDTH / 2, 100, text, {
         fontFamily: 'Baloo 2, system-ui',
         fontSize: '16px',
         color: '#ffbe0b',
@@ -1099,10 +1021,9 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setDepth(70)
-      .setScrollFactor(0)
     this.tweens.add({
       targets: t,
-      y: 110,
+      y: 80,
       alpha: 0,
       duration,
       onComplete: () => t.destroy(),
@@ -1135,7 +1056,6 @@ export class GameScene extends Phaser.Scene {
   private endGame(_reason: string) {
     if (this.gameOver) return
     this.gameOver = true
-    this.physics.pause()
     const store = useGameStore.getState()
     const lang = store.settings.language
     const line = localize(pick(GAME_OVER_LINES), lang)

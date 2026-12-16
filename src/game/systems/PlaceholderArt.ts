@@ -261,6 +261,59 @@ export function generatePlaceholders(scene: Phaser.Scene) {
     g.fillStyle(0xffffff, 0.9)
     g.fillCircle(6, 6, 6)
   })
+
+  // First-person cockpit — handlebars, tank, mirrors, hands
+  makeTexture(scene, 'ph_cockpit', 360, 200, (g) => {
+    // Lower fairing / tank
+    g.fillStyle(0x1a0a2e, 1)
+    g.fillRect(0, 120, 360, 80)
+    g.fillStyle(0xe63946, 1)
+    g.fillTriangle(40, 200, 180, 90, 320, 200)
+    g.fillStyle(0xc1121f, 1)
+    g.fillEllipse(180, 150, 140, 60)
+
+    // Handlebar tube
+    g.lineStyle(10, 0x222222, 1)
+    g.lineBetween(50, 100, 310, 100)
+    g.lineStyle(6, 0x444444, 1)
+    g.lineBetween(50, 100, 310, 100)
+
+    // Grips
+    g.fillStyle(0x111111, 1)
+    g.fillRoundedRect(30, 88, 36, 24, 6)
+    g.fillRoundedRect(294, 88, 36, 24, 6)
+
+    // Mirrors
+    g.fillStyle(0x333333, 1)
+    g.fillRect(48, 48, 6, 40)
+    g.fillRect(306, 48, 6, 40)
+    g.fillStyle(0x88ccee, 0.85)
+    g.fillRoundedRect(20, 40, 36, 28, 4)
+    g.fillRoundedRect(304, 40, 36, 28, 4)
+
+    // Hands
+    g.fillStyle(0xffcc88, 1)
+    g.fillEllipse(48, 108, 28, 18)
+    g.fillEllipse(312, 108, 28, 18)
+
+    // Speedo pod
+    g.fillStyle(0x222222, 1)
+    g.fillRoundedRect(150, 55, 60, 40, 8)
+    g.fillStyle(0x06d6a0, 1)
+    g.fillCircle(180, 75, 14)
+    g.fillStyle(0x111111, 1)
+    g.fillCircle(180, 75, 10)
+
+    // Brake lever glow slot (right)
+    g.fillStyle(0xff4444, 0.35)
+    g.fillRect(270, 92, 30, 6)
+  })
+
+  // Mirror flash / brake light indicator for cockpit
+  makeTexture(scene, 'ph_brake_glow', 40, 10, (g) => {
+    g.fillStyle(0xff2222, 1)
+    g.fillRoundedRect(0, 0, 40, 10, 3)
+  })
 }
 
 /** Map logical entity type → texture key (real asset key if loaded, else placeholder). */
