@@ -1,17 +1,12 @@
 import Phaser from 'phaser'
+import { ASSET_MANIFEST } from '../assets'
 import { generatePlaceholders } from '../systems/PlaceholderArt'
 import { EventBus } from '../../EventBus'
 
 /**
- * Placeholders first so the game is always playable.
- * When you drop real packs into /public/assets/, list their keys in
- * OPTIONAL_IMAGE_KEYS (matching assets.ts) — they override placeholders.
+ * Placeholders always generate.
+ * Any real file present under /public/assets/ (listed in assets.ts) loads and overrides.
  */
-const OPTIONAL_IMAGE_KEYS: { key: string; path: string }[] = [
-  // Uncomment / add as you place files:
-  // { key: 'bike_player', path: 'assets/sprites/bike_player.png' },
-]
-
 export class PreloadScene extends Phaser.Scene {
   constructor() {
     super('Preload')
@@ -27,8 +22,12 @@ export class PreloadScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
 
-    for (const asset of OPTIONAL_IMAGE_KEYS) {
-      this.load.image(asset.key, `/${asset.path}`)
+    for (const asset of ASSET_MANIFEST) {
+      if (asset.type === 'image') {
+        this.load.image(asset.key, `/${asset.path}`)
+      } else if (asset.type === 'audio') {
+        this.load.audio(asset.key, `/${asset.path}`)
+      }
     }
 
     this.load.on('loaderror', (file: Phaser.Loader.File) => {

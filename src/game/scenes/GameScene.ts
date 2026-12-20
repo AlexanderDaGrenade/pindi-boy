@@ -519,16 +519,17 @@ export class GameScene extends Phaser.Scene {
   private spawnHazard() {
     const types: HazardType[] = ['speedbreaker', 'pothole', 'gutter', 'puddle']
     const type = pick(types)
-    const map: Record<HazardType, string> = {
-      speedbreaker: 'ph_speedbreaker',
-      pothole: 'ph_pothole',
-      gutter: 'ph_gutter',
-      puddle: 'ph_puddle',
+    const map: Record<HazardType, { real: string; ph: string }> = {
+      speedbreaker: { real: 'speedbreaker', ph: 'ph_speedbreaker' },
+      pothole: { real: 'pothole', ph: 'ph_pothole' },
+      gutter: { real: 'gutter', ph: 'ph_gutter' },
+      puddle: { real: 'puddle', ph: 'ph_puddle' },
     }
     const lane = type === 'speedbreaker' ? 1.5 : Phaser.Math.Between(0, 3)
     const wx =
       type === 'speedbreaker' ? 0 : laneWorldX(lane as number)
-    const h = this.makeWorldSprite(map[type], wx, FPS.maxZ * 0.9)
+    const m = map[type]
+    const h = this.makeWorldSprite(tex(this, m.real, m.ph), wx, FPS.maxZ * 0.9)
     h.hazardType = type
   }
 
@@ -551,10 +552,15 @@ export class GameScene extends Phaser.Scene {
 
   private spawnRoadside() {
     const left = Math.random() < 0.5
-    const props = ['ph_dhaba', 'ph_thela', 'ph_billboard', 'ph_pole']
-    const key = pick(props)
+    const props: { real: string; ph: string }[] = [
+      { real: 'dhaba', ph: 'ph_dhaba' },
+      { real: 'thela', ph: 'ph_thela' },
+      { real: 'billboard', ph: 'ph_billboard' },
+      { real: 'pole', ph: 'ph_pole' },
+    ]
+    const p = pick(props)
     const wx = left ? -1.6 : 1.6
-    this.makeWorldSprite(key, wx, FPS.maxZ * 0.9)
+    this.makeWorldSprite(tex(this, p.real, p.ph), wx, FPS.maxZ * 0.9)
   }
 
   private updateEntities(dt: number) {
@@ -856,7 +862,11 @@ export class GameScene extends Phaser.Scene {
     this.nakaActive = true
     const lang = useGameStore.getState().settings.language
     this.meme(localize(NAKA_BANNER, lang), 2500)
-    const barrier = this.makeWorldSprite('ph_cone', 0, FPS.maxZ * 0.98)
+    const barrier = this.makeWorldSprite(
+      tex(this, 'naka_barrier', 'ph_cone'),
+      0,
+      FPS.maxZ * 0.98,
+    )
     // Use as naka marker — remove from normal entity list handling
     this.entities = this.entities.filter((e) => e !== barrier)
     this.naka = barrier

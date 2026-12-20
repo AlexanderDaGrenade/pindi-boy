@@ -96,7 +96,7 @@ export const NPC_META: Record<
     alwaysHonkBack: false,
   },
   wrongway: {
-    texture: 'bike_player',
+    texture: 'wrongway_bike',
     placeholder: 'ph_wrongway',
     speedMul: 1.4,
     width: 22,
@@ -105,7 +105,7 @@ export const NPC_META: Record<
     alwaysHonkBack: false,
   },
   onewheel: {
-    texture: 'bike_player',
+    texture: 'onewheel_bike',
     placeholder: 'ph_onewheel',
     speedMul: 0.9,
     width: 24,
@@ -114,7 +114,7 @@ export const NPC_META: Record<
     alwaysHonkBack: false,
   },
   doodh: {
-    texture: 'bike_player',
+    texture: 'doodh_wala',
     placeholder: 'ph_doodh',
     speedMul: 0.6,
     width: 28,
@@ -123,7 +123,7 @@ export const NPC_META: Record<
     alwaysHonkBack: false,
   },
   goat: {
-    texture: 'donkey_cart',
+    texture: 'goat',
     placeholder: 'ph_goat',
     speedMul: 0.25,
     width: 32,
